@@ -17,7 +17,11 @@
         <details open>
             <summary>Part</summary>
             <div class="part-buttons">
+                <button id="undo" title="Undo (Ctrl+Z)" disabled>Undo</button>
+                <button id="redo" title="Redo (Ctrl+Y)" disabled>Redo</button>
                 <button id="clear">Clear</button>
+                <button id="new">New</button>
+                <button id="save">Save</button>
                 <button id="share">Share</button>
                 <button id="save-stl">Save STL</button>
                 <button id="save-studio">Save Studio part</button>
@@ -223,6 +227,14 @@
                     <td>
                         move cursor
                     </td>
+                </tr>
+                <tr>
+                    <td><span class="key">Ctrl</span>+<span class="key">Z</span></td>
+                    <td>undo</td>
+                </tr>
+                <tr>
+                    <td><span class="key">Ctrl</span>+<span class="key">Y</span></td>
+                    <td>redo</td>
                 </tr>
                 <tr>
                     <td>

@@ -104,6 +104,13 @@ class Part {
 	}
 
 	public static fromString(s: string): Part {
+		if (!Part.isValidSerializedString(s)) {
+			throw new Error("Invalid part string.");
+		}
+		return Part.parseUnchecked(s);
+	}
+
+	private static parseUnchecked(s: string): Part {
 		let XYZ = "xyz";
 
 		let part = new Part();
@@ -128,7 +135,60 @@ class Part {
 		return part;
 	}
 
+	// Validates a serialized part string without throwing. Accepts exactly the format
+	// produced by toString: repetitions of [hex position][xyz flag][block type digit].
+	// The orientation flag may be upper or lower case (case encodes rounded edges).
+	public static isValidSerializedString(s: string): boolean {
+		if (typeof s != "string" || s.length == 0) {
+			return false;
+		}
+		if (!/^[0-9a-fA-F]*$/.test(s)) {
+			return false;
+		}
+
+		let p = 0;
+		while (p < s.length) {
+			let chars = 1;
+			while (true) {
+				if (p + chars >= s.length) {
+					return false;
+				}
+				if ("xyzXYZ".indexOf(s[p + chars]) != -1) {
+					break;
+				}
+				if (!/^[0-9a-fA-F]$/.test(s[p + chars])) {
+					return false;
+				}
+				chars++;
+				if (chars > 8) {
+					return false;
+				}
+			}
+
+			let typeChar = s[p + chars + 1];
+			if (typeChar === undefined || !/^[0-6]$/.test(typeChar)) {
+				return false;
+			}
+			p += chars + 2;
+		}
+		return true;
+	}
+
+	public static tryFromString(s: string): { part: Part, error: string } {
+		if (!Part.isValidSerializedString(s)) {
+			return { part: null, error: "O link desta peça está corrompido." };
+		}
+		try {
+			return { part: Part.parseUnchecked(s), error: null };
+		} catch (e) {
+			return { part: null, error: "O link desta peça está corrompido." };
+		}
+	}
+
 	private getBoundingBox(): [Vector3, Vector3] {
+		if (!this.blocks.any()) {
+			return [Vector3.zero(), Vector3.zero()];
+		}
 		let defaultPosition = this.blocks.keys().next().value;
 		var minX = defaultPosition.x;
 		var minY = defaultPosition.y;

@@ -277,6 +277,42 @@ input[type=radio]:checked + label.radiolabel.z:hover, label.radiolabel.z:hover {
 
 .part-buttons {
     margin-bottom: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.part-buttons button {
+    flex: 1 1 auto;
+    white-space: nowrap;
+}
+
+.part-buttons button:disabled {
+    background-color: rgb(160, 160, 160);
+    border-color: rgb(160, 160, 160);
+    color: rgb(230, 230, 230);
+    cursor: default;
+    text-shadow: none;
+}
+
+.part-buttons button:disabled:hover {
+    border: 1px solid rgb(160, 160, 160);
+    background-color: rgb(160, 160, 160);
+}
+
+#errormessage {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-radius: 5px;
+    background-color: rgb(255, 235, 235);
+    border: 1px solid rgb(200, 60, 60);
+    color: rgb(140, 20, 20);
+    cursor: pointer;
+}
+
+.keyboardnote {
+    font-size: 13px;
+    color: rgb(78, 78, 78);
 }
 
 .key {

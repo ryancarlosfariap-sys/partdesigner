@@ -20,6 +20,7 @@ class NamedMeasurement {
 	public readFromDOM(measurements: Measurements) {
 		var value = parseFloat(this.domElement.value);
 		if (!isFinite(value) || value < 0) {
+			this.applyToDom(measurements);
 			return;
 		}
 		if (this.relative) {
@@ -42,6 +43,10 @@ class NamedMeasurement {
 		value = Math.round(value * 1000) / 1000;
 		this.domElement.value = value.toString();
 		this.resetElement.style.visibility = measurements[this.name] == DEFAULT_MEASUREMENTS[this.name] ? "hidden" : "visible";
+	}
+
+	public getName(): string {
+		return this.name;
 	}
 
 	private reset(event: MouseEvent) {

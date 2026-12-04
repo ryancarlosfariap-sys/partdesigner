@@ -33,25 +33,18 @@ class Editor {
 	measurements: Measurements = new Measurements();
 	previousMousePostion: [number, number];
 
+	history: History = new History();
+	saveManager: SaveManager = new SaveManager();
+	dirty: boolean = false;
+	private saveTimer: number = null;
+	private hasSavedProject: boolean = false;
+
 	constructor() {
-		var url = new URL(document.URL);
-		if (url.searchParams.has("part")) {
-			this.part = Part.fromString(url.searchParams.get("part"));
-			if (url.searchParams.has("name")) {
-				this.setName(url.searchParams.get("name"));
-			}
-		} else {
-			this.part = Part.fromString(catalog.items[Math.floor(Math.random() * catalog.items.length)].string);
-		}
-
-		this.displayMeasurements();
-		
 		this.editorState = new EditorState();
-
 		this.canvas = document.getElementById('canvas') as HTMLCanvasElement;
 		this.canvas.tabIndex = 0;
 		this.camera = new Camera(this.canvas);
-		
+
 		this.partRenderer = new MeshRenderer();
 		this.partRenderer.color = new Vector3(0.67, 0.7, 0.71);
 		this.camera.renderers.push(this.partRenderer);
@@ -70,25 +63,40 @@ class Editor {
 		this.camera.renderers.push(this.handles);
 
 		this.center = Vector3.zero();
+
+		this.initializeEventListeners();
+
+		this.loadInitialPart();
+
+		this.displayMeasurements();
 		this.updateMesh(true);
 		this.camera.size = this.zoom;
 		this.camera.render();
 
+		this.updateUndoRedoButtons();
+	}
+
+	private initializeEventListeners() {
 		this.canvas.addEventListener("mousedown", (event: MouseEvent) => this.onMouseDown(event));
 		this.canvas.addEventListener("mouseup", (event: MouseEvent) => this.onMouseUp(event));
 		this.canvas.addEventListener("mousemove", (event: MouseEvent) => this.onMouseMove(event));
 		this.canvas.addEventListener("contextmenu", (event: Event) => event.preventDefault());
 		this.canvas.addEventListener("wheel", (event: WheelEvent) => this.onScroll(event));
 		window.addEventListener("keydown", (event: KeyboardEvent) => this.onKeydown(event));
-		document.getElementById("clear").addEventListener("click", (event: MouseEvent) => this.clear());
+		document.getElementById("clear").addEventListener("click", (event: MouseEvent) => this.clearWithConfirmation());
 		document.getElementById("share").addEventListener("click", (event: MouseEvent) => this.share());
 		document.getElementById("save-stl").addEventListener("click", (event: MouseEvent) => this.saveSTL());
 		document.getElementById("save-studio").addEventListener("click", (event: MouseEvent) => this.saveStudioPart());
 		document.getElementById("remove").addEventListener("click", (event: MouseEvent) => this.remove());
 		document.getElementById("style").addEventListener("change", (event: MouseEvent) => this.setRenderStyle(parseInt((event.srcElement as HTMLSelectElement).value)));
-        window.addEventListener("resize", (e: Event) => this.camera.onResize());
-		document.getElementById("applymeasurements").addEventListener("click", (event: MouseEvent) => this.applyMeasurements());
-		document.getElementById("resetmeasurements").addEventListener("click", (event: MouseEvent) => this.resetMeasurements());
+		window.addEventListener("resize", (e: Event) => this.camera.onResize());
+		document.getElementById("applymeasurements").addEventListener("click", (event: MouseEvent) => this.applyMeasurementsWithHistory());
+		document.getElementById("resetmeasurements").addEventListener("click", (event: MouseEvent) => this.resetMeasurementsWithHistory());
+
+		document.getElementById("undo").addEventListener("click", (event: MouseEvent) => this.undo());
+		document.getElementById("redo").addEventListener("click", (event: MouseEvent) => this.redo());
+		document.getElementById("save").addEventListener("click", (event: MouseEvent) => this.saveManual());
+		document.getElementById("new").addEventListener("click", (event: MouseEvent) => this.newProject());
 
 		this.initializeEditor("type", (typeName: string) => this.setType(typeName));
 		this.initializeEditor("orientation", (orientationName: string) => this.setOrientation(orientationName));
@@ -99,11 +107,407 @@ class Editor {
 
 		this.getNameTextbox().addEventListener("change", (event: Event) => this.onPartNameChange(event));
 		this.getNameTextbox().addEventListener("keyup", (event: Event) => this.onPartNameChange(event));
+
+		window.addEventListener("beforeunload", (event: BeforeUnloadEvent) => this.onBeforeUnload(event));
 	}
 
-	private onNodeEditorClick(event: MouseEvent) {
-		this.handles.visible = (event.srcElement as HTMLDetailsElement).open;
+	private loadInitialPart() {
+		var url = new URL(document.URL);
+		if (url.searchParams.has("part")) {
+			let result = Part.tryFromString(url.searchParams.get("part"));
+			if (result.error == null) {
+				this.part = result.part;
+				if (url.searchParams.has("name")) {
+					this.setName(url.searchParams.get("name"));
+				} else {
+					this.getNameTextbox().value = "";
+					document.title = "Part Designer";
+				}
+				return;
+			}
+			// Corrupted link: try to recover the last saved project
+			this.showErrorMessage(result.error + " Tentando recuperar o último projeto salvo.");
+			let saved = this.saveManager.load();
+			if (saved != null) {
+				let savedResult = Part.tryFromString(saved.part);
+				if (savedResult.error == null) {
+					this.part = savedResult.part;
+					this.setName(saved.name);
+					this.saveManager.applyMeasurements(saved, this.measurements);
+					this.hasSavedProject = true;
+					this.dirty = false;
+					return;
+				}
+			}
+			this.part = new Part();
+			return;
+		}
+
+		let saved = this.saveManager.load();
+		if (saved != null) {
+			let savedResult = Part.tryFromString(saved.part);
+			if (savedResult.error == null) {
+				this.part = savedResult.part;
+				this.setName(saved.name);
+				this.saveManager.applyMeasurements(saved, this.measurements);
+				this.hasSavedProject = true;
+				this.dirty = false;
+				return;
+			}
+		}
+
+		this.part = Part.fromString(catalog.items[Math.floor(Math.random() * catalog.items.length)].string);
+	}
+
+	private showErrorMessage(message: string) {
+		let container = document.querySelector(".part-buttons") as HTMLElement;
+		let existing = document.getElementById("errormessage");
+		if (existing != null) {
+			existing.remove();
+		}
+		let banner = document.createElement("div");
+		banner.id = "errormessage";
+		banner.textContent = message;
+		banner.addEventListener("click", () => banner.remove());
+		container.parentNode.insertBefore(banner, container);
+	}
+
+	private onBeforeUnload(event: BeforeUnloadEvent) {
+		if (this.dirty || this.saveTimer != null) {
+			event.preventDefault();
+			event.returnValue = "";
+		}
+	}
+
+	private markDirty() {
+		this.dirty = true;
+		this.scheduleAutosave();
+	}
+
+	private scheduleAutosave() {
+		if (!this.saveManager.available) {
+			return;
+		}
+		if (this.saveTimer != null) {
+			window.clearTimeout(this.saveTimer);
+		}
+		this.saveTimer = window.setTimeout(() => {
+			this.saveTimer = null;
+			this.performAutosave();
+		}, 500);
+	}
+
+	private performAutosave() {
+		if (!this.saveManager.available) {
+			return;
+		}
+		this.saveManager.save(this.part, this.getName(), this.measurements);
+		this.hasSavedProject = true;
+		this.dirty = false;
+	}
+
+	private saveManual() {
+		if (this.saveTimer != null) {
+			window.clearTimeout(this.saveTimer);
+			this.saveTimer = null;
+		}
+		this.performAutosave();
+		let button = document.getElementById("save");
+		button.textContent = "Saved";
+		window.setTimeout(() => {
+			button.textContent = "Save";
+		}, 1500);
+	}
+
+	private newProject() {
+		if (this.dirty || this.saveTimer != null) {
+			if (!window.confirm("Descartar alterações não salvas e iniciar um novo projeto?")) {
+				return;
+			}
+		}
+		this.history.clear();
+		this.part = new Part();
+		this.measurements = new Measurements();
+		this.displayMeasurements();
+		this.getNameTextbox().value = "";
+		document.title = "Part Designer";
+		this.saveManager.clear();
+		this.hasSavedProject = false;
+		this.dirty = false;
+		this.updateMesh(true);
+	}
+
+	private clearWithConfirmation() {
+		if (this.part.blocks.any() && (this.dirty || this.saveTimer != null)) {
+			if (!window.confirm("Descartar alterações não salvas?")) {
+				return;
+			}
+		}
+		let previousBlocks = this.snapshotBlocks();
+		this.part.blocks.clear();
+		this.recordPartChange("Clear part", previousBlocks);
+		this.updateMesh();
+		this.markDirty();
+	}
+
+	private snapshotBlocks(): [Vector3, Block][] {
+		let result: [Vector3, Block][] = [];
+		for (let position of this.part.blocks.keys()) {
+			result.push([position, this.part.blocks.get(position)]);
+		}
+		return result;
+	}
+
+	private recordPartChange(description: string, previousBlocks: [Vector3, Block][]) {
+		let currentBlocks = this.snapshotBlocks();
+		let editor = this;
+		this.history.add(new HistoryEntry(description,
+			() => {
+				editor.restoreBlocks(previousBlocks);
+				editor.updateMesh();
+			},
+			() => {
+				editor.restoreBlocks(currentBlocks);
+				editor.updateMesh();
+			}
+		));
+		this.updateUndoRedoButtons();
+	}
+
+	private restoreBlocks(blocks: [Vector3, Block][]) {
+		this.part.blocks = new VectorDictionary<Block>();
+		for (let entry of blocks) {
+			this.part.blocks.set(entry[0], entry[1]);
+		}
+	}
+
+	private recordMeasurementChange(description: string, previousMeasurements: Measurements) {
+		let currentMeasurements = this.cloneMeasurements(previousMeasurements);
+		let before = previousMeasurements;
+		let editor = this;
+		this.history.add(new HistoryEntry(description,
+			() => {
+				editor.measurements = editor.cloneMeasurements(before);
+				editor.displayMeasurements();
+				editor.updateMesh();
+			},
+			() => {
+				editor.measurements = currentMeasurements;
+				editor.displayMeasurements();
+				editor.updateMesh();
+			}
+		));
+		this.updateUndoRedoButtons();
+	}
+
+	private cloneMeasurements(source: Measurements): Measurements {
+		let result = new Measurements();
+		for (let namedMeasurement of NAMED_MEASUREMENTS) {
+			result[namedMeasurement.getName()] = source[namedMeasurement.getName()];
+		}
+		return result;
+	}
+
+	public undo() {
+		let entry = this.history.undo();
+		if (entry != null) {
+			this.markDirty();
+		}
+		this.updateUndoRedoButtons();
+	}
+
+	public redo() {
+		let entry = this.history.redo();
+		if (entry != null) {
+			this.markDirty();
+		}
+		this.updateUndoRedoButtons();
+	}
+
+	private updateUndoRedoButtons() {
+		let undoButton = document.getElementById("undo") as HTMLButtonElement;
+		let redoButton = document.getElementById("redo") as HTMLButtonElement;
+		undoButton.disabled = !this.history.canUndo();
+		redoButton.disabled = !this.history.canRedo();
+	}
+
+	public updateMesh(center = false) {
+		let mesh = new PartMeshGenerator(this.part, this.measurements).getMesh();
+		if (this.partRenderer.enabled) {
+			this.partRenderer.setMesh(mesh);
+		}
+		if (this.partNormalDepthRenderer.enabled) {
+			this.partNormalDepthRenderer.setMesh(mesh);
+		}
+		if (this.wireframeRenderer.enabled) {
+			this.wireframeRenderer.setMesh(mesh);
+		}
+
+		var newCenter = this.part.getCenter().times(-0.5);
+		if (center) {
+			this.translation = Vector3.zero();
+		} else {
+			this.translation = this.translation.plus(this.getRotation().transformDirection(this.center.minus(newCenter)));
+		}
+		this.center = newCenter;
+		this.updateTransform();
+		this.handles.updateTransforms();
 		this.camera.render();
+	}
+
+	private getRotation(): Matrix4 {
+		return Matrix4.getRotation(new Vector3(0, this.rotationX, this.rotationY));
+	}
+
+	private updateTransform() {
+		this.camera.transform =
+			Matrix4.getTranslation(this.center)
+			.times(this.getRotation())
+			.times(Matrix4.getTranslation(this.translation.plus(new Vector3(0, 0, -15))));
+	}
+
+	private onMouseDown(event: MouseEvent) {
+		this.canvas.focus();
+		const {ctrlKey, shiftKey} = event;
+		if (event.button === 0 && !ctrlKey && !shiftKey) {
+			if (this.handles.onMouseDown(event)) {
+				this.mouseMode = MouseMode.Manipulate;
+				this.lastManipulationSnapshot = this.snapshotBlocks();
+			}
+		} else if (event.button === 1 || shiftKey) {
+			this.mouseMode = MouseMode.Translate;
+			this.previousMousePostion = [event.clientX, event.clientY];
+		} else if (event.button === 2 || ctrlKey) {
+			this.mouseMode = MouseMode.Rotate;
+		}
+		event.preventDefault();
+	}
+
+	private onMouseUp(event: MouseEvent) {
+		if (this.mouseMode == MouseMode.Manipulate) {
+			let previousBlocks = this.lastManipulationSnapshot;
+			this.lastManipulationSnapshot = null;
+			if (previousBlocks != null) {
+				let changed = this.snapshotBlocks().length != previousBlocks.length;
+				if (!changed) {
+					for (let entry of previousBlocks) {
+						let current = this.part.blocks.getOrNull(entry[0]);
+						if (current == null || current.orientation != entry[1].orientation
+							|| current.type != entry[1].type || current.rounded != entry[1].rounded) {
+							changed = true;
+							break;
+						}
+					}
+				}
+				if (changed) {
+					this.recordPartChange("Move block", previousBlocks);
+					this.markDirty();
+				}
+			}
+		}
+		this.mouseMode = MouseMode.None;
+		this.handles.onMouseUp();
+		event.preventDefault();
+	}
+
+	private lastManipulationSnapshot: [Vector3, Block][] = null;
+
+	private onMouseMove(event: MouseEvent) {
+		switch (this.mouseMode) {
+			case MouseMode.None:
+			case MouseMode.Manipulate:
+				this.handles.onMouseMove(event);
+				break;
+			case MouseMode.Translate:
+				this.translation = this.translation.plus(new Vector3(event.clientX - this.previousMousePostion[0], -(event.clientY - this.previousMousePostion[1]), 0).times(this.camera.size / this.canvas.clientHeight));
+				this.previousMousePostion = [event.clientX, event.clientY];
+				this.updateTransform();
+				this.camera.render();
+				break;
+			case MouseMode.Rotate:
+				this.rotationX -= event.movementX * 0.6;
+				this.rotationY = clamp(-90, 90, this.rotationY - event.movementY * 0.6);
+
+				this.updateTransform();
+				this.camera.render();
+				break;
+		}
+	}
+
+	private onScroll(event: WheelEvent) {
+		this.zoom *= event.deltaY < 0 ? this.zoomStep : 1 / this.zoomStep;
+		this.camera.size = this.zoom;
+		this.camera.render();
+	}
+
+	private onKeydown(event: KeyboardEvent) {
+		if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+			let key = event.key.toLowerCase();
+			if (key == 'z') {
+				if (event.shiftKey) {
+					this.redo();
+				} else {
+					this.undo();
+				}
+				event.preventDefault();
+				return;
+			}
+			if (key == 'y') {
+				this.redo();
+				event.preventDefault();
+				return;
+			}
+		}
+
+		const keyActions: { [key: string]: () => void } = {
+			'1': () => this.setType('pinhole'),
+			'2': () => this.setType('axlehole'),
+			'3': () => this.setType('pin'),
+			'4': () => this.setType('axle'),
+			'5': () => this.setType('solid'),
+			'6': () => this.setType('balljoint'),
+			'y': () => this.setOrientation('y'),
+			'z': () => this.setOrientation('z'),
+			'x': () => this.setOrientation('x'),
+			'PageUp': () => this.handles.move(new Vector3(0, 1, 0)),
+			'PageDown': () => this.handles.move(new Vector3(0, -1, 0)),
+			'ArrowLeft': () => this.handles.move(new Vector3(0, 0, 1)),
+			'ArrowRight': () => this.handles.move(new Vector3(0, 0, -1)),
+			'ArrowUp': () => this.handles.move(new Vector3(-1, 0, 0)),
+			'ArrowDown': () => this.handles.move(new Vector3(1, 0, 0)),
+			'Backspace': () => this.remove(),
+			'Delete': () => this.remove(),
+		};
+
+		if (event.key in keyActions && document.activeElement == this.canvas) {
+			keyActions[event.key]();
+		}
+	}
+	private displayMeasurements() {
+		for (var namedMeasurement of NAMED_MEASUREMENTS) {
+			namedMeasurement.applyToDom(this.measurements);
+		}
+	}
+
+	public applyMeasurementsWithHistory() {
+		let before = this.cloneMeasurements(this.measurements);
+		for (var namedMeasurement of NAMED_MEASUREMENTS) {
+			namedMeasurement.readFromDOM(this.measurements);
+		}
+		this.measurements.enforceConstraints();
+		this.displayMeasurements();
+		this.recordMeasurementChange("Change measurements", before);
+		this.updateMesh();
+		this.markDirty();
+	}
+
+	private resetMeasurementsWithHistory() {
+		let before = this.cloneMeasurements(this.measurements);
+		this.measurements = new Measurements();
+		this.displayMeasurements();
+		this.recordMeasurementChange("Reset measurements", before);
+		this.updateMesh();
+		this.markDirty();
 	}
 
 	private saveSTL() {
@@ -118,7 +522,7 @@ class Editor {
 		var element = document.getElementById(elementId);
 		for (var i = 0; i < element.children.length; i++) {
 			var child = element.children[i];
-			if (child.tagName.toLowerCase() == "label") {				
+			if (child.tagName.toLowerCase() == "label") {
 				child.addEventListener("click", (event: Event) => onchange(((event.target as HTMLElement).previousElementSibling as HTMLInputElement).value));
 			}
 		}
@@ -139,11 +543,14 @@ class Editor {
 	}
 
 	private remove() {
+		let previousBlocks = this.snapshotBlocks();
 		this.part.clearBlock(this.handles.getSelectedBlock(), this.editorState.orientation);
 		if (this.editorState.fullSize) {
 			this.part.clearBlock(this.handles.getSelectedBlock().plus(FORWARD[this.editorState.orientation]), this.editorState.orientation);
 		}
+		this.recordPartChange("Remove block", previousBlocks);
 		this.updateMesh();
+		this.markDirty();
 	}
 
 	private setType(typeName: string) {
@@ -178,143 +585,20 @@ class Editor {
 	}
 
 	private updateBlock() {
+		let previousBlocks = this.snapshotBlocks();
 		this.part.placeBlockForced(this.handles.getSelectedBlock(), new Block(this.editorState.orientation, this.editorState.type, this.editorState.rounded));
 		if (this.editorState.fullSize) {
 			this.part.placeBlockForced(this.handles.getSelectedBlock().plus(FORWARD[this.editorState.orientation]),
 				new Block(this.editorState.orientation, this.editorState.type, this.editorState.rounded));
 		}
+		this.recordPartChange("Edit block", previousBlocks);
 		this.updateMesh();
+		this.markDirty();
 	}
 
-	public updateMesh(center = false) {
-		let mesh = new PartMeshGenerator(this.part, this.measurements).getMesh();
-		if (this.partRenderer.enabled) {
-			this.partRenderer.setMesh(mesh);
-		}
-		if (this.partNormalDepthRenderer.enabled) {
-			this.partNormalDepthRenderer.setMesh(mesh);
-		}
-		if (this.wireframeRenderer.enabled) {
-			this.wireframeRenderer.setMesh(mesh);
-		}
-
-		var newCenter = this.part.getCenter().times(-0.5);
-		if (center) {
-			this.translation = Vector3.zero();
-		} else {
-			this.translation = this.translation.plus(this.getRotation().transformDirection(this.center.minus(newCenter)));
-		}
-		this.center = newCenter;
-		this.updateTransform();
-		this.handles.updateTransforms();
+	private onNodeEditorClick(event: MouseEvent) {
+		this.handles.visible = (event.srcElement as HTMLDetailsElement).open;
 		this.camera.render();
-	}
-
-	private getRotation(): Matrix4 {
-		return Matrix4.getRotation(new Vector3(0, this.rotationX, this.rotationY));
-	}
-
-	private updateTransform() {
-		this.camera.transform = 
-			Matrix4.getTranslation(this.center)
-			.times(this.getRotation())
-			.times(Matrix4.getTranslation(this.translation.plus(new Vector3(0, 0, -15))));
-	}
-
-	private onMouseDown(event: MouseEvent) {
-		this.canvas.focus();
-		const {ctrlKey, shiftKey} = event;
-		if (event.button === 0 && !ctrlKey && !shiftKey) {
-			if (this.handles.onMouseDown(event)) {
-				this.mouseMode = MouseMode.Manipulate;
-			}
-		} else if (event.button === 1 || shiftKey) {
-			this.mouseMode = MouseMode.Translate;
-			this.previousMousePostion = [event.clientX, event.clientY];
-		} else if (event.button === 2 || ctrlKey) {
-			this.mouseMode = MouseMode.Rotate;
-		}
-		event.preventDefault();
-	}
-
-	private onMouseUp(event: MouseEvent) {
-		this.mouseMode = MouseMode.None;
-		this.handles.onMouseUp();
-		event.preventDefault();
-	}
-
-	private onMouseMove(event: MouseEvent) {
-		switch (this.mouseMode) {
-			case MouseMode.None:
-			case MouseMode.Manipulate:
-				this.handles.onMouseMove(event);
-				break;
-			case MouseMode.Translate:
-				this.translation = this.translation.plus(new Vector3(event.clientX - this.previousMousePostion[0], -(event.clientY - this.previousMousePostion[1]), 0).times(this.camera.size / this.canvas.clientHeight));
-				this.previousMousePostion = [event.clientX, event.clientY];
-				this.updateTransform();
-				this.camera.render();
-				break;
-			case MouseMode.Rotate:
-				this.rotationX -= event.movementX * 0.6;
-				this.rotationY = clamp(-90, 90, this.rotationY - event.movementY * 0.6);
-				
-				this.updateTransform();
-				this.camera.render();
-				break;
-		}
-	}
-
-	private onScroll(event: WheelEvent) {
-		this.zoom *= event.deltaY < 0 ? this.zoomStep : 1 / this.zoomStep;
-		this.camera.size = this.zoom;
-		this.camera.render();
-	}
-
-	private onKeydown(event: KeyboardEvent) {
-		const keyActions: { [key: string]: () => void } = {
-			'1': () => this.setType('pinhole'),
-			'2': () => this.setType('axlehole'),
-			'3': () => this.setType('pin'),
-			'4': () => this.setType('axle'),
-			'5': () => this.setType('solid'),
-			'6': () => this.setType('balljoint'),
-			'y': () => this.setOrientation('y'),
-			'z': () => this.setOrientation('z'),
-			'x': () => this.setOrientation('x'),
-			'PageUp': () => this.handles.move(new Vector3(0, 1, 0)),
-			'PageDown': () => this.handles.move(new Vector3(0, -1, 0)),
-			'ArrowLeft': () => this.handles.move(new Vector3(0, 0, 1)),
-			'ArrowRight': () => this.handles.move(new Vector3(0, 0, -1)),
-			'ArrowUp': () => this.handles.move(new Vector3(-1, 0, 0)),
-			'ArrowDown': () => this.handles.move(new Vector3(1, 0, 0)),
-			'Backspace': () => this.remove(),
-			'Delete': () => this.remove(),
-		};
-
-		if (event.key in keyActions && document.activeElement == this.canvas) {
-			keyActions[event.key]();
-		}
-	}
-	private displayMeasurements() {
-		for (var namedMeasurement of NAMED_MEASUREMENTS) {
-			namedMeasurement.applyToDom(this.measurements);
-		}
-	}
-
-	public applyMeasurements() {
-		for (var namedMeasurement of NAMED_MEASUREMENTS) {
-			namedMeasurement.readFromDOM(this.measurements);
-		}
-		this.measurements.enforceConstraints();
-		this.displayMeasurements();
-		this.updateMesh();
-	}
-
-	private resetMeasurements() {
-		this.measurements = new Measurements();
-		this.displayMeasurements();
-		this.updateMesh();
 	}
 
 	public getNameTextbox(): HTMLInputElement {
@@ -335,6 +619,9 @@ class Editor {
 			document.title = 'Part Designer';
 		} else {
 			document.title = name + ' ⋅ Part Designer';
+		}
+		if (this.hasSavedProject) {
+			this.markDirty();
 		}
 	}
 
